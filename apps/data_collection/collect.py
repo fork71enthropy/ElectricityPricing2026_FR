@@ -68,6 +68,15 @@ def collect_historical(start: str = "2024-01-01", end: str = None) -> None:
         logger.error(f"Erreur ENTSO-E: {e}")
         raise
 
+"""TEST"""
+import pandas as pd
+import matplotlib.pyplot as plt
+
+df = pd.read_csv("prix.csv", parse_dates=["date"], index_col="date")
+df["prix"].plot(figsize=(10, 4))
+plt.ylabel("€/MWh")
+plt.title("Prix day-ahead France, une semaine")
+plt.show()
 
 
 if __name__ == "__main__":
