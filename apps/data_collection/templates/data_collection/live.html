@@ -6,16 +6,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
   <style>
-    body { font-family: system-ui, sans-serif; margin: 0; padding: 24px; background: #0f1115; color: #e6e6e6; }
-    h1 { font-size: 20px; margin: 0 0 4px; }
-    .sub { color: #9aa0a6; font-size: 14px; margin-bottom: 20px; }
-    .cards { display: flex; gap: 16px; flex-wrap: wrap; margin-bottom: 20px; }
-    .card { background: #1a1d24; border-radius: 10px; padding: 14px 18px; min-width: 160px; }
+    body { font-family: system-ui, sans-serif; margin: 0 auto; padding: 24px; max-width: 1280px; background: #0f1115; color: #e6e6e6; }  /* max-width + margin auto = page centrée */
+    h1 { font-size: 20px; margin: 0 0 4px; text-align: center; }
+    .sub { color: #9aa0a6; font-size: 14px; margin-bottom: 20px; text-align: center; }
+    .cards { display: flex; gap: 16px; flex-wrap: wrap; justify-content: center; margin-bottom: 20px; }
+    .card { background: #1a1d24; border-radius: 10px; padding: 14px 18px; min-width: 180px; text-align: center; }
     .card .label { color: #9aa0a6; font-size: 13px; }
     .card .value { font-size: 26px; font-weight: 600; margin-top: 4px; }
     .neg { color: #4fc3f7; }
     #chart { height: 460px; }
-    .err { color: #ff8a80; }
+    .err { color: #ff8a80; text-align: center; }
   </style>
 </head>
 <body>
