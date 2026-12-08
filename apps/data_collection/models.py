@@ -61,3 +61,24 @@ class GenerationMix(models.Model):
 
     def __str__(self):
         return f"{self.bidding_zone} {self.timestamp} : {self.consumption_mw} MW"
+
+
+class DailyAdvice(models.Model):
+    """La recommandation calculée pour un jour, et la trace de son envoi."""
+
+    bidding_zone = models.CharField(max_length=16, default="FR")
+    day = models.DateField()
+    payload = models.JSONField()                       # le dict renvoyé par advisor.build_advice
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    notified_at = models.DateTimeField(null=True, blank=True)
+    notify_channel = models.CharField(max_length=32, blank=True)
+
+    class Meta:
+        ordering = ["-day"]
+        constraints = [
+            models.UniqueConstraint(fields=["bidding_zone", "day"], name="uniq_dailyadvice_zone_day")
+        ]
+
+    def __str__(self):
+        return f"{self.bidding_zone} {self.day} : {self.payload.get('headline', '')}"

@@ -1,10 +1,12 @@
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
+import requests
+from django.core.cache import cache
 from django.http import JsonResponse
 from django.shortcuts import render
 
-from apps.data_collection.models import GenerationMix, SpotPrice
+from apps.data_collection.models import SpotPrice
 
 PARIS = ZoneInfo("Europe/Paris")
 
@@ -47,32 +49,65 @@ def live_dashboard(request):
 
 
 # ------------------------------------------------------------------
-# Temps réel : consommation et production RTE, lues dans la table GenerationMix
-# (remplie toutes les 15 min par `python3 manage.py collect_eco2mix`)
+# Temps réel : consommation et production RTE (éCO2mix, mis à jour toutes les 15 min)
 # ------------------------------------------------------------------
-# colonne en base -> clé attendue par live.html
-MIX_KEYS = {
-    "nuclear_mw": "nucleaire", "wind_mw": "eolien", "solar_mw": "solaire",
-    "hydro_mw": "hydraulique", "gas_mw": "gaz", "coal_mw": "charbon",
-    "oil_mw": "fioul", "bioenergy_mw": "bioenergies",
-}
+ECO2MIX_URL = (
+    "https://odre.opendatasoft.com/api/explore/v2.1/catalog/datasets/"
+    "eco2mix-national-tr/records"
+)
+MIX_FIELDS = ["nucleaire", "eolien", "solaire", "hydraulique", "gaz", "charbon", "fioul", "bioenergies"]
+CACHE_SECONDS = 300   # on n'interroge RTE qu'une fois toutes les 5 min, quel que soit le nombre de visiteurs
+
+
+def fetch_eco2mix(day: date) -> list:
+    """Récupère les mesures éCO2mix d'une journée (une ligne par quart d'heure)."""
+    start, end = _day_bounds(day)
+    params = {
+        "select": ",".join(["date_heure", "consommation", "prevision_j", "taux_co2", *MIX_FIELDS]),
+        "where": (f'date_heure >= "{start.isoformat()}" and date_heure < "{end.isoformat()}" '
+                  "and consommation is not null"),
+        "order_by": "date_heure",
+        "limit": 100,   # 96 quarts d'heure max par jour ; 100 = plafond de l'API
+    }
+    response = requests.get(ECO2MIX_URL, params=params, timeout=15)
+    response.raise_for_status()
+    return response.json()["results"]
 
 
 def live_api(request):
-    """GET /api/live/ -> consommation, prévision, mix et CO2 du jour (JSON), depuis la base."""
+    """GET /api/live/ -> consommation, prévision, mix et CO2 du jour (JSON)."""
     day = datetime.now(PARIS).date()
-    start, end = _day_bounds(day)
-    rows = GenerationMix.objects.filter(
-        bidding_zone="FR", timestamp__gte=start, timestamp__lt=end,
-    ).order_by("timestamp")
-    records = [
-        {
-            "time": r.timestamp.astimezone(PARIS).isoformat(),
-            "consommation": r.consumption_mw,
-            "prevision": r.forecast_mw,
-            "co2": r.co2_g_per_kwh,
-            "mix": {key: getattr(r, col) for col, key in MIX_KEYS.items()},
-        }
-        for r in rows
-    ]
+    key = f"eco2mix:{day.isoformat()}"
+    records = cache.get(key)
+    if records is None:
+        try:
+            raw = fetch_eco2mix(day)
+        except (requests.RequestException, KeyError, ValueError) as exc:
+            return JsonResponse({"error": f"éCO2mix indisponible : {exc}"}, status=502)
+        records = [
+            {
+                "time": datetime.fromisoformat(r["date_heure"]).astimezone(PARIS).isoformat(),
+                "consommation": r.get("consommation"),
+                "prevision": r.get("prevision_j"),
+                "co2": r.get("taux_co2"),
+                "mix": {f: r.get(f) for f in MIX_FIELDS},
+            }
+            for r in raw
+        ]
+        cache.set(key, records, CACHE_SECONDS)
     return JsonResponse({"date": day.isoformat(), "count": len(records), "records": records})
+
+
+# ------------------------------------------------------------------
+# Agent de décision : l'action du jour (et de demain dès que les prix sont publiés)
+# ------------------------------------------------------------------
+from apps.data_collection.advisor import advice_for, now_status  # noqa: E402
+
+
+def advice_api(request):
+    """GET /api/advice/ -> {today: {...}, tomorrow: {...} | null}."""
+    today = datetime.now(PARIS).date()
+    data = {"today": advice_for(today), "tomorrow": advice_for(today + timedelta(days=1))}
+    if data["today"]:
+        data["today"]["now"] = now_status(data["today"])
+    return JsonResponse(data)

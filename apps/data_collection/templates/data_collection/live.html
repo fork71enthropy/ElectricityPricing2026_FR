@@ -16,9 +16,42 @@
     .neg { color: #4fc3f7; }
     #chart { height: 460px; }
     .err { color: #ff8a80; text-align: center; }
+    /* ---- Carte « Action du jour » ---- */
+    .action { background: linear-gradient(135deg, #1b2a1f, #1a1d24 60%); border: 1px solid #2e4a35; border-radius: 14px;
+              padding: 20px 24px; margin: 0 auto 28px; max-width: 900px; text-align: center; }
+    .action .tabs { display: flex; gap: 8px; justify-content: center; margin-bottom: 12px; }
+    .action .tab { background: #232731; color: #9aa0a6; border: 0; border-radius: 999px; padding: 4px 14px; font-size: 13px; cursor: pointer; }
+    .action .tab.on { background: #2e7d32; color: #fff; }
+    .action .tab:disabled { opacity: .4; cursor: default; }
+    .action .title { color: #9aa0a6; font-size: 13px; text-transform: uppercase; letter-spacing: .08em; }
+    .action .headline { font-size: 22px; font-weight: 600; margin: 6px 0 12px; line-height: 1.35; }
+    .action .now { display: inline-block; border-radius: 999px; padding: 6px 14px; font-size: 14px; margin-bottom: 16px; }
+    .now.go { background: #1b5e20; color: #c8e6c9; } .now.wait { background: #37474f; color: #eceff1; } .now.avoid { background: #7f1d1d; color: #ffcdd2; }
+    .action .grid { display: flex; gap: 12px; flex-wrap: wrap; justify-content: center; }
+    .action .box { background: #13161c; border-radius: 10px; padding: 10px 16px; min-width: 200px; }
+    .action .box .label { color: #9aa0a6; font-size: 13px; }
+    .action .box .value { font-size: 18px; font-weight: 600; margin-top: 4px; }
+    .good { color: #81c784; } .bad { color: #ef9a9a; }
+    .action [hidden] { display: none; }
+    .action .note { color: #6f757c; font-size: 12px; margin-top: 12px; }
   </style>
 </head>
 <body>
+  <section class="action" id="action">
+    <div class="tabs">
+      <button class="tab on" id="tabToday">Aujourd'hui</button>
+      <button class="tab" id="tabTomorrow" disabled title="Publié vers 13 h">Demain</button>
+    </div>
+    <div class="title" id="aTitle">Action du jour</div>
+    <div class="headline" id="aHeadline">Chargement de la recommandation…</div>
+    <div class="now" id="aNow" hidden></div>
+    <div class="grid">
+      <div class="box"><div class="label">Meilleur créneau</div><div class="value good" id="aBest">-</div></div>
+      <div class="box"><div class="label">À éviter</div><div class="value bad" id="aAvoid">-</div></div>
+      <div class="box"><div class="label">Économie estimée</div><div class="value" id="aSave">-</div></div>
+    </div>
+    <div class="note" id="aNote"></div>
+  </section>
   <h1>Prix day-ahead France</h1>
   <div class="sub">Source : ENTSO-E · heure de Paris · mise à jour automatique chaque minute · <span id="updated"></span></div>
 
@@ -150,6 +183,55 @@ async function refreshLive() {
   }
 }
 
+// ---------------- Agent de décision : carte « Action du jour » ----------------
+let advice = null, adviceTab = "today";
+
+function renderAdvice() {
+  const a = advice && advice[adviceTab];
+  const $ = id => document.getElementById(id);
+  if (!a) {
+    $("aHeadline").textContent = "Pas encore de prix pour ce jour : la recommandation arrive après la publication (vers 13 h).";
+    ["aBest", "aAvoid", "aSave"].forEach(id => $(id).textContent = "-");
+    $("aNow").hidden = true; $("aNote").textContent = "";
+    return;
+  }
+  $("aTitle").textContent = adviceTab === "today" ? "Action du jour" : "Action de demain";
+  $("aHeadline").textContent = a.headline;
+  $("aBest").textContent = a.best_window.label + " · " + a.best_window.avg_price.toFixed(0) + " €/MWh";
+  $("aAvoid").textContent = a.avoid_ranges.length ? a.avoid_ranges.map(r => r.label).join(", ") : "rien de notable";
+  $("aSave").textContent = a.savings.vs_worst_eur.toFixed(2) + " € / " + a.savings.load_kwh + " kWh";
+  $("aNote").textContent = "Économie : " + a.savings.load_kwh + " kWh sur " + a.savings.window_hours +
+    " h au meilleur créneau plutôt qu'au pire (" + a.savings.vs_avg_eur.toFixed(2) +
+    " € par rapport à la moyenne). Prix spot, part énergie hors taxes et acheminement.";
+  const now = adviceTab === "today" && a.now;
+  $("aNow").hidden = !now;
+  if (now) { $("aNow").textContent = "Maintenant : " + now.text; $("aNow").className = "now " + now.state; }
+}
+
+async function refreshAdvice() {
+  try {
+    const res = await fetch("/api/advice/");
+    advice = await res.json();
+    const tomorrow = document.getElementById("tabTomorrow");
+    tomorrow.disabled = !advice.tomorrow;
+    tomorrow.title = advice.tomorrow ? "" : "Publié vers 13 h";
+    renderAdvice();
+  } catch (e) {
+    document.getElementById("aHeadline").textContent = "Recommandation indisponible : " + e;
+  }
+}
+
+for (const [id, tab] of [["tabToday", "today"], ["tabTomorrow", "tomorrow"]]) {
+  document.getElementById(id).addEventListener("click", () => {
+    adviceTab = tab;
+    document.getElementById("tabToday").classList.toggle("on", tab === "today");
+    document.getElementById("tabTomorrow").classList.toggle("on", tab === "tomorrow");
+    renderAdvice();
+  });
+}
+
+refreshAdvice();
+setInterval(refreshAdvice, 60 * 1000);
 refresh();
 refreshLive();
 setInterval(refresh, 60 * 1000);
