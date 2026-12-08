@@ -1,93 +1,103 @@
+"""Collecte des prix day-ahead ENTSO-E et chargement dans PostgreSQL.
+
+Extract : fetch_prices  -> pd.Series brute
+Transform : build_rows  -> objets SpotPrice propres (bonne résolution, bonne end_date)
+Load : save_prices      -> upsert en masse
+"""
 import logging
 import os
-import django
-from datetime import datetime
-import sys
-from dotenv import load_dotenv
-load_dotenv()
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-os.environ.setdefault("DJANGO_SETTINGS_MODULE", "Energy_Dashboard_France.settings")
-django.setup()
-from entsoe import EntsoePandasClient
+from datetime import date, timedelta
+from typing import List, Optional
+
 import pandas as pd
+from entsoe import EntsoePandasClient
+from entsoe.exceptions import NoMatchingDataError
+
 from apps.data_collection.models import SpotPrice
 
 logger = logging.getLogger(__name__)
 
-ENTSOE_API_KEY = os.getenv("ENTSOE_API_KEY")
+PARIS = "Europe/Paris"
+BIDDING_ZONE = "FR"
+SOURCE = "entsoe"
+# Le day-ahead européen passe de 60 min à 15 min pour la livraison du 1er octobre 2025
+MTU_15MIN_GOLIVE = pd.Timestamp("2025-10-01", tz=PARIS)
 
 
-def fetch_prices(start: str, end: str) -> pd.Series:
-    """
-    Récupère les prix day-ahead depuis ENTSO-E.
-    start/end format: 'YYYY-MM-DD'
-    """
-    client = EntsoePandasClient(api_key=ENTSOE_API_KEY)
-    ts_start = pd.Timestamp(start, tz="Europe/Paris")
-    ts_end = pd.Timestamp(end, tz="Europe/Paris")
-    return client.query_day_ahead_prices("FR", start=ts_start, end=ts_end)
+# ---------------------------------------------------------------- Extract
+def get_client() -> EntsoePandasClient:
+    """Crée le client ENTSO-E (timeout 60 s ; la librairie réessaie 3 fois)."""
+    return EntsoePandasClient(api_key=os.getenv("ENTSOE_API_KEY"), timeout=60)
 
 
+def fetch_prices(start: date, end: date,
+                 client: Optional[EntsoePandasClient] = None) -> pd.Series:
+    """Prix day-ahead FR pour les jours [start, end[ (end EXCLU), heure de Paris."""
+    if start >= end:
+        raise ValueError(f"start ({start}) doit être avant end ({end})")
+
+    client = client or get_client()
+    ts_start = pd.Timestamp(start, tz=PARIS)
+    ts_end = pd.Timestamp(end, tz=PARIS)
+
+    try:
+        prices = client.query_day_ahead_prices(BIDDING_ZONE, start=ts_start, end=ts_end)
+    except NoMatchingDataError:
+        logger.warning("Aucun prix publié entre %s et %s", start, end)
+        return pd.Series(dtype="float64", name="price_eur_mwh")
+
+    prices = prices[prices.index < ts_end]   # rend la borne de fin exclusive
+    prices.name = "price_eur_mwh"
+    logger.info("%d prix récupérés (%s -> %s)", len(prices), start, end)
+    return prices
+
+
+# -------------------------------------------------------------- Transform
+def build_rows(prices: pd.Series) -> List[SpotPrice]:
+    """Transforme la Series en objets SpotPrice (non encore sauvegardés)."""
+    rows = []
+    for ts, price in prices.dropna().items():
+        if ts < MTU_15MIN_GOLIVE:
+            duration, resolution = pd.Timedelta(minutes=60), SpotPrice.Resolution.PT60M
+        else:
+            duration, resolution = pd.Timedelta(minutes=15), SpotPrice.Resolution.PT15M
+        rows.append(SpotPrice(
+            bidding_zone=BIDDING_ZONE,
+            start_date=ts.to_pydatetime(),
+            end_date=(ts + duration).to_pydatetime(),
+            resolution=resolution,
+            price_eur_mwh=float(price),
+            source=SOURCE,
+        ))
+    return rows
+
+
+# ------------------------------------------------------------------- Load
 def save_prices(prices: pd.Series) -> int:
-    saved = 0
-    for timestamp, price in prices.items():
-        start_date = timestamp.to_pydatetime()
-        end_date = (timestamp + pd.Timedelta("15min")).to_pydatetime()
-        _, created = SpotPrice.objects.get_or_create(
-            start_date=start_date,
-            end_date=end_date,
-            defaults={"price_eur_mwh": price, "volume_mw": 0},
-        )
-        if created:
-            saved += 1
+    """Upsert : insère les nouveaux créneaux, met à jour ceux qui existent déjà."""
+    rows = build_rows(prices)
+    if not rows:
+        return 0
+    SpotPrice.objects.bulk_create(
+        rows,
+        update_conflicts=True,
+        unique_fields=["bidding_zone", "start_date"],
+        update_fields=["end_date", "resolution", "price_eur_mwh", "source", "ingested_at"],
+        batch_size=5000,
+    )
+    return len(rows)
+
+
+# -------------------------------------------------------------- Pipelines
+def collect(start: date, end: date) -> int:
+    """Récupère et enregistre les prix des jours [start, end[."""
+    prices = fetch_prices(start, end)
+    saved = save_prices(prices)
+    logger.info("%d créneaux enregistrés (%s -> %s)", saved, start, end)
     return saved
 
 
-def collect_day_ahead() -> None:
-    """Collecte le day-ahead et le stocke en base."""
-    today = datetime.now().strftime("%Y-%m-%d")
-    tomorrow = (datetime.now() + pd.Timedelta("1d")).strftime("%Y-%m-%d")
-    try:
-        prices = fetch_prices(today, tomorrow)
-        saved = save_prices(prices)
-        logger.info(f"Collecte terminée — {saved} enregistrements")
-    except Exception as e:
-        logger.error(f"Erreur ENTSO-E: {e}")
-        raise
-
-
-def collect_historical(start: str = "2024-01-01", end: str = None) -> None:
-    """Backfill historique depuis ENTSO-E."""
-    if end is None:
-        end = datetime.now().strftime("%Y-%m-%d")
-    try:
-        prices = fetch_prices(start, end)
-        saved = save_prices(prices)
-        logger.info(f"Backfill terminé — {saved} enregistrements")
-    except Exception as e:
-        logger.error(f"Erreur ENTSO-E: {e}")
-        raise
-
-"""TEST"""
-import pandas as pd
-import matplotlib.pyplot as plt
-
-df = pd.read_csv("prix.csv", parse_dates=["date"], index_col="date")
-df["prix"].plot(figsize=(10, 4))
-plt.ylabel("€/MWh")
-plt.title("Prix day-ahead France, une semaine")
-plt.show()
-
-
-if __name__ == "__main__":
-    print("Démarrage du backfill historique...")
-    collect_historical()
-    print("Terminé")
-
-
-
-"""
-print("affichage du système : \n")
-print(sys.path[0])  # temporaire
-"""
-
+def collect_day_ahead() -> int:
+    """Aujourd'hui + demain (demain est publié vers 13 h). Relancer ne crée pas de doublon."""
+    today = date.today()
+    return collect(today, today + timedelta(days=2))
