@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <title>Électricité France, en direct</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 0; padding: 24px; background: #0f1115; color: #e6e6e6; }
+    h1 { font-size: 20px; margin: 0 0 4px; }
+    .sub { color: #9aa0a6; font-size: 14px; margin-bottom: 20px; }
+    .cards { display: flex; gap: 16px; flex-wrap: wrap; margin-bottom: 20px; }
+    .card { background: #1a1d24; border-radius: 10px; padding: 14px 18px; min-width: 160px; }
+    .card .label { color: #9aa0a6; font-size: 13px; }
+    .card .value { font-size: 26px; font-weight: 600; margin-top: 4px; }
+    .neg { color: #4fc3f7; }
+    #chart { height: 460px; }
+    .err { color: #ff8a80; }
+  </style>
+</head>
+<body>
+  <h1>Prix day-ahead France</h1>
+  <div class="sub">Source : ENTSO-E · heure de Paris · mise à jour automatique chaque minute · <span id="updated"></span></div>
+
+  <div class="cards">
+    <div class="card"><div class="label">Créneau en cours</div><div class="value" id="slot">-</div></div>
+    <div class="card"><div class="label">Prix actuel</div><div class="value" id="now">-</div></div>
+    <div class="card"><div class="label">Min / max du jour</div><div class="value" id="minmax">-</div></div>
+    <div class="card"><div class="label">Moyenne du jour</div><div class="value" id="avg">-</div></div>
+  </div>
+
+  <div id="chart"></div>
+  <div id="msg" class="err"></div>
+
+  <h1 style="margin-top:28px">Consommation et production en direct</h1>
+  <div class="sub">Source : RTE éCO2mix · une mesure toutes les 15 min (publiée avec quelques minutes de décalage) · <span id="updated2"></span></div>
+  <div class="cards">
+    <div class="card"><div class="label">Dernière mesure</div><div class="value" id="lastTime">-</div></div>
+    <div class="card"><div class="label">Consommation</div><div class="value" id="conso">-</div></div>
+    <div class="card"><div class="label">Écart à la prévision</div><div class="value" id="gap">-</div></div>
+    <div class="card"><div class="label">Part bas-carbone</div><div class="value" id="lowc">-</div></div>
+    <div class="card"><div class="label">Intensité CO₂</div><div class="value" id="co2">-</div></div>
+  </div>
+  <div id="chart2" style="height:460px"></div>
+  <div id="msg2" class="err"></div>
+
+<script>
+const fmtTime = iso => iso.slice(11, 16);           // "2026-12-08T09:30:00+01:00" -> "09:30"
+const fmtPrice = p => p.toFixed(2) + " €/MWh";
+
+async function refresh() {
+  try {
+    const res = await fetch("/api/prices/");
+    const data = await res.json();
+    const prices = data.prices;
+    document.getElementById("updated").textContent = "dernière mise à jour " + new Date().toLocaleTimeString("fr-FR");
+
+    if (prices.length === 0) {
+      document.getElementById("msg").textContent = "Aucun prix en base pour aujourd'hui : lance python3 manage.py collect_prices.";
+      return;
+    }
+    document.getElementById("msg").textContent = "";
+
+    const now = Date.now();
+    const current = prices.find(p => new Date(p.start) <= now && now < new Date(p.end));
+    const values = prices.map(p => p.price);
+    const avg = values.reduce((a, b) => a + b, 0) / values.length;
+
+    document.getElementById("slot").textContent = current ? fmtTime(current.start) + " – " + fmtTime(current.end) : "-";
+    const nowEl = document.getElementById("now");
+    nowEl.textContent = current ? fmtPrice(current.price) : "-";
+    nowEl.className = "value" + (current && current.price < 0 ? " neg" : "");
+    document.getElementById("minmax").textContent = Math.min(...values).toFixed(0) + " / " + Math.max(...values).toFixed(0);
+    document.getElementById("avg").textContent = fmtPrice(avg);
+
+    const x = prices.map(p => p.start.slice(0, 19));   // heure locale sans fuseau, pour l'axe
+    const traces = [{
+      x, y: values, type: "scatter", mode: "lines", line: { shape: "hv", color: "#8ab4f8", width: 2 },
+      name: "Prix", hovertemplate: "%{x|%H:%M} : %{y:.2f} €/MWh<extra></extra>",
+    }];
+    if (current) {
+      traces.push({
+        x: [current.start.slice(0, 19)], y: [current.price], type: "scatter", mode: "markers",
+        marker: { size: 12, color: "#ffb74d" }, name: "Maintenant",
+        hovertemplate: "Maintenant : %{y:.2f} €/MWh<extra></extra>",
+      });
+    }
+    const nowLocal = new Date(now - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 19);
+    Plotly.react("chart", traces, {
+      paper_bgcolor: "#0f1115", plot_bgcolor: "#0f1115", font: { color: "#e6e6e6" },
+      margin: { t: 10, r: 20, b: 40, l: 60 }, showlegend: false,
+      xaxis: { tickformat: "%H:%M", gridcolor: "#2a2e37" },
+      yaxis: { title: "€/MWh", gridcolor: "#2a2e37", zerolinecolor: "#555" },
+      shapes: [{ type: "line", x0: nowLocal, x1: nowLocal, yref: "paper", y0: 0, y1: 1,
+                 line: { color: "#ffb74d", dash: "dot", width: 1 } }],
+    }, { responsive: true, displayModeBar: false });
+  } catch (e) {
+    document.getElementById("msg").textContent = "Erreur de chargement : " + e;
+  }
+}
+
+const MIX = [
+  ["nucleaire", "Nucléaire", "#f6c945"], ["hydraulique", "Hydraulique", "#4f8fe6"],
+  ["eolien", "Éolien", "#5ec9b5"], ["solaire", "Solaire", "#ff9f43"],
+  ["bioenergies", "Bioénergies", "#7bc96f"], ["gaz", "Gaz", "#e06666"],
+  ["charbon", "Charbon", "#8d6e63"], ["fioul", "Fioul", "#a1887f"],
+];
+const LOW_CARBON = ["nucleaire", "hydraulique", "eolien", "solaire", "bioenergies"];
+const fmtMW = v => (v / 1000).toFixed(1) + " GW";
+
+async function refreshLive() {
+  const msg = document.getElementById("msg2");
+  try {
+    const res = await fetch("/api/live/");
+    const data = await res.json();
+    document.getElementById("updated2").textContent = "dernière mise à jour " + new Date().toLocaleTimeString("fr-FR");
+    if (!res.ok) { msg.textContent = data.error || "Erreur API"; return; }
+    const rec = data.records;
+    if (rec.length === 0) { msg.textContent = "Pas encore de mesure en base aujourd'hui : lance python3 manage.py collect_eco2mix."; return; }
+    msg.textContent = "";
+
+    const last = rec[rec.length - 1];
+    const prod = LOW_CARBON.concat(["gaz", "charbon", "fioul"]).reduce((a, k) => a + Math.max(last.mix[k] || 0, 0), 0);
+    const low = LOW_CARBON.reduce((a, k) => a + Math.max(last.mix[k] || 0, 0), 0);
+    document.getElementById("lastTime").textContent = fmtTime(last.time);
+    document.getElementById("conso").textContent = fmtMW(last.consommation);
+    document.getElementById("gap").textContent = last.prevision
+      ? ((last.consommation - last.prevision) >= 0 ? "+" : "") + fmtMW(last.consommation - last.prevision) : "-";
+    document.getElementById("lowc").textContent = prod ? (100 * low / prod).toFixed(1) + " %" : "-";
+    document.getElementById("co2").textContent = last.co2 != null ? last.co2 + " g/kWh" : "-";
+
+    const x = rec.map(r => r.time.slice(0, 19));
+    const traces = MIX.map(([k, label, color]) => ({
+      x, y: rec.map(r => Math.max(r.mix[k] || 0, 0)), name: label, type: "scatter", mode: "lines",
+      stackgroup: "mix", line: { width: 0 }, fillcolor: color,
+      hovertemplate: label + " : %{y:.0f} MW<extra></extra>",
+    }));
+    traces.push({ x, y: rec.map(r => r.consommation), name: "Consommation", type: "scatter", mode: "lines",
+                  line: { color: "#ffffff", width: 2 }, hovertemplate: "Consommation : %{y:.0f} MW<extra></extra>" });
+    traces.push({ x, y: rec.map(r => r.prevision), name: "Prévision J", type: "scatter", mode: "lines",
+                  line: { color: "#bbbbbb", width: 1, dash: "dash" }, hovertemplate: "Prévision : %{y:.0f} MW<extra></extra>" });
+    Plotly.react("chart2", traces, {
+      paper_bgcolor: "#0f1115", plot_bgcolor: "#0f1115", font: { color: "#e6e6e6" },
+      margin: { t: 10, r: 20, b: 40, l: 70 }, legend: { orientation: "h", y: -0.15 },
+      xaxis: { tickformat: "%H:%M", gridcolor: "#2a2e37" },
+      yaxis: { title: "MW", gridcolor: "#2a2e37" }, hovermode: "x unified",
+    }, { responsive: true, displayModeBar: false });
+  } catch (e) {
+    msg.textContent = "Erreur de chargement : " + e;
+  }
+}
+
+refresh();
+refreshLive();
+setInterval(refresh, 60 * 1000);
+setInterval(refreshLive, 60 * 1000);
+</script>
+</body>
+</html>

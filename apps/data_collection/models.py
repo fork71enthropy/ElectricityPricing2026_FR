@@ -29,3 +29,35 @@ class SpotPrice(models.Model):
 
     def __str__(self):
         return f"{self.bidding_zone} {self.start_date} ({self.resolution}) : {self.price_eur_mwh} €/MWh"
+
+
+class GenerationMix(models.Model):
+    """Consommation et production par filière (RTE éCO2mix), un point par quart d'heure."""
+
+    bidding_zone = models.CharField(max_length=16, default="FR")
+    timestamp = models.DateTimeField()                      # début du quart d'heure (UTC en base)
+    consumption_mw = models.FloatField(null=True)           # consommation réalisée
+    forecast_mw = models.FloatField(null=True)              # prévision RTE du jour J
+    nuclear_mw = models.FloatField(null=True)
+    wind_mw = models.FloatField(null=True)
+    solar_mw = models.FloatField(null=True)
+    hydro_mw = models.FloatField(null=True)
+    gas_mw = models.FloatField(null=True)
+    coal_mw = models.FloatField(null=True)
+    oil_mw = models.FloatField(null=True)
+    bioenergy_mw = models.FloatField(null=True)
+    co2_g_per_kwh = models.FloatField(null=True)
+    source = models.CharField(max_length=32, default="rte_eco2mix")
+    ingested_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["bidding_zone", "timestamp"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["bidding_zone", "timestamp"],
+                name="uniq_generationmix_zone_ts",
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.bidding_zone} {self.timestamp} : {self.consumption_mw} MW"
