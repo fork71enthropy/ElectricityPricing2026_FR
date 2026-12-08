@@ -24,13 +24,16 @@
     .action .tab.on { background: #2e7d32; color: #fff; }
     .action .tab:disabled { opacity: .4; cursor: default; }
     .action .title { color: #9aa0a6; font-size: 13px; text-transform: uppercase; letter-spacing: .08em; }
-    .action .headline { font-size: 22px; font-weight: 600; margin: 6px 0 12px; line-height: 1.35; }
+    .action .headline { font-size: 28px; font-weight: 700; margin: 8px 0 12px; line-height: 1.25; }
     .action .now { display: inline-block; border-radius: 999px; padding: 6px 14px; font-size: 14px; margin-bottom: 16px; }
     .now.go { background: #1b5e20; color: #c8e6c9; } .now.wait { background: #37474f; color: #eceff1; } .now.avoid { background: #7f1d1d; color: #ffcdd2; }
     .action .grid { display: flex; gap: 12px; flex-wrap: wrap; justify-content: center; }
     .action .box { background: #13161c; border-radius: 10px; padding: 10px 16px; min-width: 200px; }
     .action .box .label { color: #9aa0a6; font-size: 13px; }
-    .action .box .value { font-size: 18px; font-weight: 600; margin-top: 4px; }
+    .action .box .value { font-size: 20px; font-weight: 600; margin-top: 4px; font-variant-numeric: tabular-nums; }
+    .action .box .small { color: #9aa0a6; font-size: 13px; margin-top: 2px; }
+    .legend { display: flex; gap: 18px; justify-content: center; color: #9aa0a6; font-size: 13px; margin: -4px 0 6px; }
+    .legend i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -1px; margin-right: 6px; }
     .good { color: #81c784; } .bad { color: #ef9a9a; }
     .action [hidden] { display: none; }
     .action .note { color: #6f757c; font-size: 12px; margin-top: 12px; }
@@ -46,9 +49,9 @@
     <div class="headline" id="aHeadline">Chargement de la recommandation…</div>
     <div class="now" id="aNow" hidden></div>
     <div class="grid">
-      <div class="box"><div class="label">Meilleur créneau</div><div class="value good" id="aBest">-</div></div>
-      <div class="box"><div class="label">À éviter</div><div class="value bad" id="aAvoid">-</div></div>
-      <div class="box"><div class="label">Économie estimée</div><div class="value" id="aSave">-</div></div>
+      <div class="box"><div class="label">Meilleur créneau</div><div class="value good" id="aBest">-</div><div class="small" id="aBestP"></div></div>
+      <div class="box"><div class="label">À éviter</div><div class="value bad" id="aAvoid">-</div><div class="small" id="aAvoidP"></div></div>
+      <div class="box"><div class="label">Économie estimée</div><div class="value" id="aSave">-</div><div class="small" id="aSaveP"></div></div>
     </div>
     <div class="note" id="aNote"></div>
   </section>
@@ -62,6 +65,7 @@
     <div class="card"><div class="label">Moyenne du jour</div><div class="value" id="avg">-</div></div>
   </div>
 
+  <div class="legend"><span><i style="background:rgba(76,175,80,.35)"></i>Meilleur créneau</span><span><i style="background:rgba(239,83,80,.3)"></i>À éviter</span></div>
   <div id="chart"></div>
   <div id="msg" class="err"></div>
 
@@ -79,7 +83,7 @@
 
 <script>
 const fmtTime = iso => iso.slice(11, 16);           // "2026-12-08T09:30:00+01:00" -> "09:30"
-const fmtPrice = p => p.toFixed(2) + " €/MWh";
+const fmtPrice = p => p.toLocaleString("fr-FR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " €/MWh";
 
 async function refresh() {
   try {
@@ -124,7 +128,7 @@ async function refresh() {
       margin: { t: 10, r: 20, b: 40, l: 60 }, showlegend: false,
       xaxis: { tickformat: "%H:%M", gridcolor: "#2a2e37" },
       yaxis: { title: "€/MWh", gridcolor: "#2a2e37", zerolinecolor: "#555" },
-      shapes: [{ type: "line", x0: nowLocal, x1: nowLocal, yref: "paper", y0: 0, y1: 1,
+      shapes: [...adviceBands(), { type: "line", x0: nowLocal, x1: nowLocal, yref: "paper", y0: 0, y1: 1,
                  line: { color: "#ffb74d", dash: "dot", width: 1 } }],
     }, { responsive: true, displayModeBar: false });
   } catch (e) {
@@ -185,27 +189,48 @@ async function refreshLive() {
 
 // ---------------- Agent de décision : carte « Action du jour » ----------------
 let advice = null, adviceTab = "today";
+const eur = (v, d = 2) => v.toLocaleString("fr-FR", { minimumFractionDigits: d, maximumFractionDigits: d });
+
+// Bandes colorées sur la courbe : vert = meilleur créneau, rouge = à éviter (créneaux restants d'aujourd'hui)
+function adviceBands() {
+  const a = advice && advice.today;
+  if (!a) return [];
+  const band = (r, color) => ({ type: "rect", xref: "x", yref: "paper", x0: r.start.slice(0, 19), x1: r.end.slice(0, 19),
+                                y0: 0, y1: 1, fillcolor: color, line: { width: 0 }, layer: "below" });
+  return [band(a.best_window, "rgba(76,175,80,.22)"), ...a.avoid_ranges.map(r => band(r, "rgba(239,83,80,.16)"))];
+}
 
 function renderAdvice() {
   const a = advice && advice[adviceTab];
   const $ = id => document.getElementById(id);
+  $("aTitle").textContent = adviceTab === "today" ? "Action du jour" : "Action de demain";
   if (!a) {
-    $("aHeadline").textContent = "Pas encore de prix pour ce jour : la recommandation arrive après la publication (vers 13 h).";
+    $("aHeadline").textContent = adviceTab === "today"
+      ? "Aucun prix disponible pour le reste de la journée."
+      : "Les prix de demain sont publiés vers 13 h.";
     ["aBest", "aAvoid", "aSave"].forEach(id => $(id).textContent = "-");
-    $("aNow").hidden = true; $("aNote").textContent = "";
+    ["aBestP", "aAvoidP", "aSaveP", "aNote"].forEach(id => $(id).textContent = "");
+    $("aNow").hidden = true;
     return;
   }
-  $("aTitle").textContent = adviceTab === "today" ? "Action du jour" : "Action de demain";
-  $("aHeadline").textContent = a.headline;
-  $("aBest").textContent = a.best_window.label + " · " + a.best_window.avg_price.toFixed(0) + " €/MWh";
-  $("aAvoid").textContent = a.avoid_ranges.length ? a.avoid_ranges.map(r => r.label).join(", ") : "rien de notable";
-  $("aSave").textContent = a.savings.vs_worst_eur.toFixed(2) + " € / " + a.savings.load_kwh + " kWh";
-  $("aNote").textContent = "Économie : " + a.savings.load_kwh + " kWh sur " + a.savings.window_hours +
-    " h au meilleur créneau plutôt qu'au pire (" + a.savings.vs_avg_eur.toFixed(2) +
-    " € par rapport à la moyenne). Prix spot, part énergie hors taxes et acheminement.";
-  const now = adviceTab === "today" && a.now;
-  $("aNow").hidden = !now;
-  if (now) { $("aNow").textContent = "Maintenant : " + now.text; $("aNow").className = "now " + now.state; }
+  const now = adviceTab === "today" ? a.now : null;
+  $("aHeadline").textContent = now ? now.action : a.action;
+  $("aNow").hidden = false;
+  $("aNow").textContent = now ? now.detail : a.negative_ranges.length
+    ? "Prix négatifs " + a.negative_ranges.map(r => r.label).join(", ") + " : le réseau paie pour consommer."
+    : "Recommandation pour toute la journée de demain.";
+  $("aNow").className = "now " + (now ? now.state : "wait");
+
+  $("aBest").textContent = a.best_window.label;
+  $("aBestP").textContent = "prix moyen " + eur(a.best_window.avg_price, 0) + " €/MWh";
+  $("aAvoid").textContent = a.avoid_ranges.length ? a.avoid_ranges.map(r => r.label).join(" · ") : "Aucune plage";
+  $("aAvoidP").textContent = a.avoid_ranges.length ? "jusqu'à " + eur(Math.max(...a.avoid_ranges.map(r => r.avg_price)), 0) + " €/MWh en moyenne" : "";
+  const s = a.savings;
+  $("aSave").textContent = eur(s.vs_worst_eur) + " €" + (s.vs_worst_pct != null ? "  (−" + s.vs_worst_pct + " %)" : "");
+  $("aSaveP").textContent = "pour " + eur(s.load_kwh, 0) + " kWh, vs le pire créneau";
+  $("aNote").textContent = (a.remaining_only ? "Calculé sur les créneaux restants de la journée. " : "") +
+    "Économie : " + eur(s.load_kwh, 0) + " kWh consommés en " + eur(s.window_hours, 0) +
+    " h au meilleur créneau plutôt qu'au pire. Prix spot, part énergie hors taxes et acheminement.";
 }
 
 async function refreshAdvice() {
@@ -230,11 +255,10 @@ for (const [id, tab] of [["tabToday", "today"], ["tabTomorrow", "tomorrow"]]) {
   });
 }
 
-refreshAdvice();
-setInterval(refreshAdvice, 60 * 1000);
-refresh();
+// la recommandation d'abord, pour que la courbe ait ses bandes dès le premier affichage
+refreshAdvice().then(refresh);
+setInterval(() => refreshAdvice().then(refresh), 60 * 1000);
 refreshLive();
-setInterval(refresh, 60 * 1000);
 setInterval(refreshLive, 60 * 1000);
 </script>
 </body>

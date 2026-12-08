@@ -105,9 +105,14 @@ from apps.data_collection.advisor import advice_for, now_status  # noqa: E402
 
 
 def advice_api(request):
-    """GET /api/advice/ -> {today: {...}, tomorrow: {...} | null}."""
-    today = datetime.now(PARIS).date()
-    data = {"today": advice_for(today), "tomorrow": advice_for(today + timedelta(days=1))}
-    if data["today"]:
-        data["today"]["now"] = now_status(data["today"])
-    return JsonResponse(data)
+    """GET /api/advice/ -> {today: {...}|null, tomorrow: {...}|null}.
+
+    Aujourd'hui : seulement les créneaux qui restent, plus « que faire maintenant ».
+    Demain : la journée entière (disponible après la publication vers 13 h).
+    """
+    now = datetime.now(PARIS)
+    today = advice_for(now.date(), now=now)
+    if today:
+        today["now"] = now_status(today, now)
+    tomorrow = advice_for(now.date() + timedelta(days=1))
+    return JsonResponse({"today": today, "tomorrow": tomorrow})

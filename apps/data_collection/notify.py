@@ -21,26 +21,30 @@ MOIS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet",
         "août", "septembre", "octobre", "novembre", "décembre"]
 
 
+def fr(x: float, decimals: int = 2) -> str:
+    """Nombre au format français : 1234.5 -> '1 234,50'."""
+    return f"{x:,.{decimals}f}".replace(",", "\u202f").replace(".", ",")
+
+
 def format_message(advice: dict, site_url: str = "") -> str:
     """Le texte du message : court, lisible sur un écran verrouillé."""
     from datetime import date
     d = date.fromisoformat(advice["date"])
     best, s = advice["best_window"], advice["savings"]
     lines = [
-        f"⚡ Action pour {JOURS[d.weekday()]} {d.day} {MOIS[d.month - 1]}",
+        f"⚡ {JOURS[d.weekday()].capitalize()} {d.day} {MOIS[d.month - 1]}",
+        f"{advice['action']}.",
         "",
-        f"✅ Consomme entre {best['label']} ({best['avg_price']:.0f} €/MWh en moyenne)",
+        f"✅ Meilleur créneau : {best['label']} ({fr(best['avg_price'], 0)} €/MWh)",
     ]
     for r in advice["negative_ranges"]:
         lines.append(f"💸 Prix négatif {r['label']} : le réseau paie pour consommer")
     if advice["avoid_ranges"]:
-        lines.append("⛔ Évite " + ", ".join(r["label"] for r in advice["avoid_ranges"]))
-    lines += [
-        "",
-        f"💶 Économie estimée : {s['vs_worst_eur']:.2f} € pour {s['load_kwh']:g} kWh "
-        f"placés au meilleur moment plutôt qu'au pire "
-        f"({s['vs_avg_eur']:.2f} € par rapport à la moyenne du jour).",
-    ]
+        lines.append("⛔ À éviter : " + ", ".join(r["label"] for r in advice["avoid_ranges"]))
+    saving = f"💶 Économie estimée : {fr(s['vs_worst_eur'])} € pour {fr(s['load_kwh'], 0)} kWh"
+    if s.get("vs_worst_pct") is not None:
+        saving += f" (−{s['vs_worst_pct']} % par rapport au pire créneau)"
+    lines += ["", saving]
     if site_url:
         lines += ["", site_url]
     return "\n".join(lines)
